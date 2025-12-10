@@ -1,0 +1,105 @@
+\documentclass[tikz,border=5pt]{standalone}
+
+\usepackage{tikz}
+\usetikzlibrary{positioning,fit,arrows.meta,calc}
+
+\begin{document}
+
+\begin{tikzpicture}[
+  font=\small,
+  block/.style={
+    draw,
+    rounded corners,
+    align=center,
+    minimum width=3.3cm,
+    minimum height=1.1cm
+  },
+  smallblock/.style={
+    draw,
+    rounded corners,
+    align=center,
+    minimum width=3.0cm,
+    minimum height=0.9cm
+  },
+  group/.style={
+    draw,
+    rounded corners,
+    inner sep=0.3cm
+  },
+  line/.style={
+    -Stealth,
+    thick
+  },
+  dashedline/.style={
+    dashed,
+    thick
+  }
+]
+
+% 1. Data & BRep input
+\node[block] (data) {CAD BRep models\\\& datasets\\[2pt]
+  \footnotesize Fusion 360 Gallery\\
+  \footnotesize MFCAD++};
+
+% 2. Upstream encoders: BRepNet / BRepMFR
+\node[block, right=3.0cm of data, yshift=6mm] (brepnet) {BRepNet\\encoder};
+\node[block, right=3.0cm of data, yshift=-6mm] (brepmfr) {BRepMFR\\encoder};
+
+\node[group, fit=(brepnet) (brepmfr),
+      label=above:{\footnotesize Upstream BRep feature encoders}] (encgroup) {};
+
+% 3. Feature store (decoupled interface)
+\node[block, right=3.0cm of encgroup] (store) {Feature store\\
+  (face embeddings $Z$)\\[1pt]
+  \footnotesize $\{(z_i, y_i)\}$ on train/val/test};
+
+% vertical dashed line to highlight decoupled interface
+\draw[dashedline]
+  ($(store.north west)+(-0.9,0.5)$) --
+  ($(store.south west)+(-0.9,-0.5)$);
+\node[above] at ($(store.north west)+(-0.9,0.5)$)
+  {\footnotesize Decoupled interface};
+
+% 4. Downstream prediction heads
+\node[smallblock, right=3.0cm of store, yshift=6mm] (tabicl)
+  {TabICL\\(zero-training)};
+\node[smallblock, right=1.8cm of tabicl] (orig)
+  {Original\\end-to-end heads};
+
+\node[smallblock, below=8mm of tabicl] (catboost)
+  {CatBoost\\\footnotesize supervised tree model};
+\node[smallblock, below=8mm of orig] (xgboost)
+  {XGBoost\\\footnotesize supervised tree model};
+
+\node[group, fit=(tabicl) (orig) (catboost) (xgboost),
+      label=above:{\footnotesize Downstream prediction heads}] (downstream) {};
+
+% 5. Unified evaluation protocol
+\node[block, right=3.0cm of downstream] (eval) {Unified evaluation protocol\\[2pt]
+  \footnotesize ACC / IoU; 3-fold $\times$ 3 seeds\\
+  \footnotesize Shared splits \& hyperparameters\\
+  \footnotesize Paired t-tests (statistical significance)};
+
+% 6. Results & analysis
+\node[smallblock, right=3.0cm of eval, yshift=10mm] (global)
+  {Global performance};
+\node[smallblock, below=5mm of global] (longtail)
+  {Long-tail categories};
+\node[smallblock, below=5mm of longtail] (complex)
+  {Complex vs simple parts};
+\node[smallblock, below=5mm of complex] (resource)
+  {Resource \& deployment cost};
+
+\node[group, fit=(global) (resource),
+      label=above:{\footnotesize Results \& analysis}] (results) {};
+
+% Main arrows (pipeline)
+\draw[line] (data.east) -- (encgroup.west);
+\draw[line] (encgroup.east) -- (store.west);
+\draw[line] (store.east) -- (downstream.west);
+\draw[line] (downstream.east) -- (eval.west);
+\draw[line] (eval.east) -- (results.west);
+
+\end{tikzpicture}
+
+\end{document}

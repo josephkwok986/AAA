@@ -1,0 +1,193 @@
+# docker build -f Dockerfile.brepviewer.cpu.1.1 -t brepviewer:cpu1.1 .
+#docker run -it -v "/mnt/c/Users/GJJ/":/workspace -v "/mnt/c/Users/GJJ/Gjj Doc/Code/certification/git/.ssh:/root/.ssh:rw" -v "/mnt/c/Users/GJJ/Gjj Doc/Code/certification/git/.gitconfig:/etc/gitconfig:ro" -v "/mnt/c/Users/GJJ/Gjj Doc/Code/certification/.codex:/root/.codex:rw" -p 8888:8888 -p 1455:1455 --rm --gpus all --name bv brepviewer:cpu1.1 /bin/bash -c "exec /bin/bash"
+#docker exec -it bv bash -c "cd /workspace/'Gjj Doc'/Code && exec /bin/bash"
+
+FROM ubuntu:20.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+    PATH=/opt/conda/bin:$PATH \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONDONTWRITEBYTECODE=1
+    
+ENV CONDA_REMOTE_CONNECT_TIMEOUT_SECS=120 \
+    CONDA_REMOTE_READ_TIMEOUT_SECS=300 \
+    CONDA_RETRY_MAX=3
+
+
+# ---- 国内 APT 源 + 基础工具（尽量少装）----
+RUN set -eux; \
+    printf 'deb http://mirrors.tuna.tsinghua.edu.cn/ubuntu/ focal main restricted universe multiverse\n\
+deb http://mirrors.tuna.tsinghua.edu.cn/ubuntu/ focal-updates main restricted universe multiverse\n\
+deb http://mirrors.tuna.tsinghua.edu.cn/ubuntu/ focal-backports main restricted universe multiverse\n\
+deb http://mirrors.tuna.tsinghua.edu.cn/ubuntu/ focal-security main restricted universe multiverse\n' \
+      > /etc/apt/sources.list; \
+    echo 'Acquire::Retries "5"; Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::ForceIPv4 "true";' \
+      > /etc/apt/apt.conf.d/99tuning; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends wget bzip2 ca-certificates tini; \
+    rm -rf /var/lib/apt/lists/*
+
+# ---- 安装 Miniconda（清华镜像）----
+# 装最新 Miniconda
+RUN set -eux; \
+    wget -qO /tmp/miniconda.sh https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh \
+    && bash /tmp/miniconda.sh -b -p /opt/conda \
+    && rm -f /tmp/miniconda.sh
+
+ENV PATH=/opt/conda/bin:$PATH
+
+# ---- 接受 Anaconda defaults 通道 ToS（必须在任何 conda install 前）----
+RUN conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/main \
+ && conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/r
+
+# ---- 配置 conda/pip 国内源 + lambouj 通道（给 occwl 用）----
+RUN set -eux; \
+  cat > /root/.condarc <<'EOF'
+channels:
+  - conda-forge
+  - defaults
+  - lambouj
+channel_priority: strict
+show_channel_urls: true
+auto_activate_base: false
+default_channels:
+  - https://mirrors.tuna.tsinghua.edu.cn/anaconda/pkgs/main
+  - https://mirrors.tuna.tsinghua.edu.cn/anaconda/pkgs/r
+channel_alias: https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud
+custom_channels:
+  lambouj: https://conda.anaconda.org
+EOF
+RUN printf '[global]\nindex-url = https://pypi.tuna.tsinghua.edu.cn/simple\ntimeout = 120\n' > /etc/pip.conf
+
+# ---- 创建项目 Python 3.8 环境（不要改 base）----
+RUN conda create -y -n py38 python=3.8 && conda clean -a -y
+
+# 默认使用 py38
+ENV CONDA_DEFAULT_ENV=py38
+ENV PATH=/opt/conda/envs/py38/bin:$PATH
+
+# ---- 用 mamba 提速 py38 环境安装 ----
+#RUN conda install -y -n py38 -c conda-forge mamba && conda clean -a -y
+
+# ---- pythonocc / OpenCascade 运行所需的系统库（GL + X11）----
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgl1 \
+    libglu1-mesa \
+    libgl1-mesa-dri \
+    libxrender1 \
+    libxext6 \
+    libsm6 \
+    libxi6 \
+    libxrandr2 \
+    libxfixes3 \
+    libxcursor1 \
+ && rm -rf /var/lib/apt/lists/*
+
+# ---- py38 环境：固定 Python 版本 + CAD/渲染/科学计算常用库 ----
+# 说明：
+# - occwl 1.0.0 + pythonocc-core 7.5.1 与 Python>=3.10 的兼容性不稳定，因此在 py38 固定到 Python 3.8
+RUN conda install -y -n base -c conda-forge mamba \
+  && conda clean -a -y
+
+RUN set -eux; \
+    mamba install -y -n py38 \
+      -c lambouj \
+      -c https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge \
+      "occwl=1.0.0" \
+      "pythonocc-core=7.5.1"
+RUN set -eux; \
+    conda install -y -n py38 \
+      -c https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge \
+      numpy pandas scipy matplotlib scikit-learn tqdm \
+    && conda clean -a -y
+# ---- pip 库：与 render_step_to_png.py 对齐，避免 pip 拉起不兼容新依赖 ----
+RUN set -eux; \
+    conda run -n py38 python -m pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+      PyOpenGL==3.1.6 \
+      trimesh==3.9.35 \
+      pyglet==1.5.27 \
+      freetype-py==2.2.0 \
+      imageio==2.31.2 \
+      pyrender==0.1.45 --no-deps
+
+
+# ======================= Codex CLI（保留） =======================
+# 需要 bash -lc 以便 nvm 生效
+SHELL ["/bin/bash", "-lc"]
+
+# 基础工具（nvm/Node/npm 需要）
+RUN apt-get update && apt-get install -y curl ca-certificates git xz-utils
+
+# 用 nvm 安装最新 LTS Node，并加入全局 PATH（使用 npmmirror 源，可改）
+ENV NVM_DIR=/root/.nvm NVM_NODEJS_ORG_MIRROR=https://npmmirror.com/mirrors/node
+RUN mkdir -p "$NVM_DIR" && \
+    curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash && \
+    source "$NVM_DIR/nvm.sh" && \
+    nvm install --lts && nvm use --lts && nvm alias default 'lts/*' && \
+    NODE_DIR="$NVM_DIR/versions/node/$(nvm version default)" && \
+    ln -sf "$NODE_DIR/bin/node" /usr/local/bin/node && \
+    ln -sf "$NODE_DIR/bin/npm"  /usr/local/bin/npm  && \
+    ln -sf "$NODE_DIR/bin/npx"  /usr/local/bin/npx  && \
+    node -v && npm -v
+
+# 安装 Codex CLI（优先 npmmirror，不通则回退官方源），并创建可执行链接
+RUN npm config set registry https://registry.npmmirror.com && \
+    npm i -g @openai/codex@latest || (npm config set registry https://registry.npmjs.org && npm i -g @openai/codex@latest) && \
+    ln -sf "$(npm root -g)/@openai/codex/bin/codex.js" /usr/local/bin/codex && \
+    chmod +x /usr/local/bin/codex && \
+    codex --version
+
+# 可选：某些场景需要端口转发工具
+RUN apt-get update && apt-get install -y socat
+
+
+# 系统依赖：EGL/OSMesa + 常见 X 运行库
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    libosmesa6-dev libgl1-mesa-dev libegl1-mesa-dev libgles2-mesa-dev libglu1-mesa \
+    libxext6 libxrender1 libxkbcommon0 libxkbcommon-x11-0 libxi6 libxinerama1 \
+    libxcursor1 libxrandr2 mesa-utils && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# ======================= 入口：自动激活 py38 =======================
+RUN printf '#!/usr/bin/env bash\nset -e\nsource /opt/conda/etc/profile.d/conda.sh\nconda activate py38\nexec "$@"\n' \
+    > /usr/local/bin/entrypoint.sh \
+ && chmod +x /usr/local/bin/entrypoint.sh
+
+# bash 交互式启动也默认进入 py38
+RUN echo '. /opt/conda/etc/profile.d/conda.sh' >> /etc/bash.bashrc && \
+    echo 'conda activate py38' >> /etc/bash.bashrc && \
+    echo '. /opt/conda/etc/profile.d/conda.sh' >> /root/.bashrc && \
+    echo 'conda activate py38' >> /root/.bashrc
+
+# 安装 LaTeX 命令行工具（TikZ + 中文 + xelatex）
+# 使用 latexmk -xelatex figure.tex 
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y \
+          texlive-latex-extra \
+          texlive-pictures \
+          texlive-xetex \
+          texlive-lang-chinese \
+          latexmk \
+          make \
+          perl \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    conda run -n py38 python -m pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+      tqdm==4.64.0 --no-deps
+
+# 更新 Codex CLI，并创建可执行链接
+RUN npm config set registry https://registry.npmmirror.com && \
+    npm i -g @openai/codex@latest || (npm config set registry https://registry.npmjs.org && npm i -g @openai/codex@latest) && \
+    ln -sf "$(npm root -g)/@openai/codex/bin/codex.js" /usr/local/bin/codex && \
+    chmod +x /usr/local/bin/codex && \
+    codex --version
+
+WORKDIR /workspace/'Gjj Doc'/Code/BRepPFNs/BRepViewer
+
+# BRepNet/Pipeline 等工程代码如果挂载到 /workspace/Gjj Doc/Code/BRepNet，可用该 PYTHONPATH 直接 import
+ENV PYTHONPATH="/workspace/Gjj Doc/Code/BRepNet:${PYTHONPATH:-}"
+ENTRYPOINT ["/usr/bin/tini","--","/usr/local/bin/entrypoint.sh"]
+CMD ["/bin/bash"]

@@ -1,0 +1,129 @@
+\documentclass[tikz,border=10pt]{standalone}
+
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usetikzlibrary{arrows.meta,positioning,fit,shapes,calc}
+
+\begin{document}
+
+\begin{tikzpicture}[
+  font=\small,
+  block/.style={draw, rounded corners, align=center,
+                minimum width=3.6cm, minimum height=1.0cm},
+  subblock/.style={draw, rounded corners, align=center,
+                   minimum width=3.6cm, minimum height=1.0cm},
+  bigblock/.style={draw, rounded corners, thick, inner sep=5pt},
+  arrow/.style={-Latex, thick},
+  dashedarrow/.style={-Latex, thick, dashed}
+]
+
+% ------------------------------------------------------------------
+% 1. Data & preprocessing
+% ------------------------------------------------------------------
+\node[block] (f360) at (0,1.0) {Fusion 360\\Gallery dataset};
+\node[block, below=1.4cm of f360] (mfcad) {MFCAD++\\dataset};
+
+\node[bigblock, fit=(f360) (mfcad)] (data) {};
+
+% ------------------------------------------------------------------
+% 2. Upstream encoders
+% ------------------------------------------------------------------
+\node[block] (brepnet) at (5,1.0) {BRepNet\\encoder};
+\node[block, below=1.4cm of brepnet] (brepmfr) {BRepMFR\\encoder};
+
+\node[bigblock, fit=(brepnet) (brepmfr)] (upstream) {};
+
+% arrows: data -> encoders
+\draw[arrow] (data.east) -- (brepnet.west);
+\draw[arrow] (data.east) |- (brepmfr.west);
+
+% ------------------------------------------------------------------
+% 3. Unified feature bank
+% ------------------------------------------------------------------
+\node[block, minimum height=1.9cm] (featbank) at (10,0.3)
+  {Unified face-level\\feature bank\\\scriptsize features + labels + split info};
+
+% arrows: encoders -> feature bank
+\draw[arrow] (brepnet.east) -- (featbank.west);
+\draw[arrow] (brepmfr.east) -- (featbank.west |- brepmfr.east);
+
+% ------------------------------------------------------------------
+% 4. Downstream heads
+% ------------------------------------------------------------------
+
+% TabICL
+\node[subblock] (tabretr)  at (15,2.0)
+  {TabICL:\\similarity retrieval\\\& context building};
+\node[subblock, below=1.4cm of tabretr] (tabinfer)
+  {TabICL inference\\(zero-training head)};
+
+% Tree models
+\node[subblock, below=1.4cm of tabinfer] (catboost)
+  {CatBoost\\classifier head};
+\node[subblock, below=1.4cm of catboost] (xgboost)
+  {XGBoost\\classifier head};
+
+% End-to-end baseline
+\node[subblock, text width=3.6cm, below=1.4cm of xgboost] (end2end)
+  {End-to-end baseline\\original BRepNet/BRepMFR heads};
+
+% Group all heads
+\node[bigblock, fit=(tabretr) (tabinfer) (catboost) (xgboost) (end2end)] (heads) {};
+
+% arrows: feature bank -> heads
+\draw[arrow] (featbank.east) -- (tabretr.west);
+\draw[arrow] (featbank.east) |- (catboost.west);
+\draw[arrow] (featbank.east) |- (xgboost.west);
+
+% internal TabICL arrow
+\draw[arrow] (tabretr.south) -- (tabinfer.north);
+
+% ------------------------------------------------------------------
+% 5. Unified evaluation & analysis
+% ------------------------------------------------------------------
+\node[block] (global)   at (20,1.6)
+  {Global metrics\\ACC / mIoU};
+\node[block, below=1.4cm of global] (longtail)
+  {Long-tail classes\\\& complex parts};
+\node[block, below=1.4cm of longtail] (stats)
+  {Paired tests\\\& significance};
+\node[block, below=1.4cm of stats] (tradeoff)
+  {Resource--accuracy\\trade-offs \& use cases};
+
+\node[bigblock, fit=(global) (longtail) (stats) (tradeoff)] (eval) {};
+
+% arrows: heads -> evaluation
+\draw[arrow] (tabinfer.east) -- (global.west);
+\draw[arrow] (catboost.east) |- (global.west);
+\draw[arrow] (xgboost.east)  |- (global.west);
+\draw[arrow] (end2end.east)  |- (global.west);
+
+% arrows inside evaluation
+\draw[arrow] (global.south)   -- (longtail.north);
+\draw[arrow] (longtail.south) -- (stats.north);
+\draw[arrow] (stats.south)    -- (tradeoff.north);
+
+% ------------------------------------------------------------------
+% 6. Dashed end-to-end baseline path
+% ------------------------------------------------------------------
+\draw[dashedarrow]
+  (data.east) .. controls +(3,-5) and +(-3,0) .. (end2end.west);
+
+% ------------------------------------------------------------------
+% 7. Titles above big blocks
+% ------------------------------------------------------------------
+\node[align=center,font=\normalsize] at ($(data.north)+(0,1.0)$)
+  {Industrial CAD BRep data\\\footnotesize preprocessing, cleaning, 3-fold $\times$ 3 seeds};
+
+\node[align=center,font=\normalsize] at ($(upstream.north)+(0,1.0)$)
+  {Upstream BRep feature learning\\\footnotesize fixed encoders};
+
+\node[align=center,font=\normalsize] at ($(heads.north)+(0,1.0)$)
+  {Downstream face-label heads\\\footnotesize unified comparison platform};
+
+\node[align=center,font=\normalsize] at ($(eval.north)+(0,1.0)$)
+  {Unified evaluation \& analysis};
+
+\end{tikzpicture}
+
+\end{document}
